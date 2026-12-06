@@ -24,8 +24,7 @@ const voltageScales = new Map([
 
 function failed(data, refId) {
   const errors = [...(data.errors ?? []), ...(data.error ? [data.error] : [])];
-  return errors.some((error) => !error.refId || error.refId === refId) ||
-    (data.state === 'Error' && errors.length === 0);
+  return errors.some((error) => error.refId === refId);
 }
 
 function series(data, refId, allowText = false) {
@@ -45,19 +44,19 @@ function series(data, refId, allowText = false) {
 
 const retainedSamples = new Map();
 
-function useRetainedSample(panelKey, channel, sample, source) {
+function useRetainedSample(panelKey, channel, sample, source, cutoff) {
   const key = JSON.stringify([panelKey, channel]);
   const previous = retainedSamples.get(key);
   const sameSource = source === undefined || source === previous?.source;
-  const priorSample = previous?.sample;
-  const latest = sample && (!priorSample || !sameSource || sample.timestamp >= priorSample.timestamp) ? sample : priorSample;
-  const activeSource = sample ? source ?? previous?.source : previous?.source;
+  const priorSample = sameSource ? previous?.sample : undefined;
+  const latest = sample && (!priorSample || sample.timestamp >= priorSample.timestamp) ? sample : priorSample;
+  const activeSource = source ?? previous?.source;
   useEffect(() => {
     if (latest || activeSource !== undefined) {
       retainedSamples.set(key, { source: activeSource, sample: latest });
     }
   }, [key, latest, activeSource]);
-  return latest;
+  return latest && latest.timestamp >= cutoff ? latest : undefined;
 }
 
 function sensorIdentity(target) {
@@ -67,7 +66,7 @@ function sensorIdentity(target) {
   return JSON.stringify([datasource?.uid ?? datasource, group, host, application, item, itemid, itemids, query]);
 }
 
-function useIndicator(data, refId, up, down, panelKey) {
+function useIndicator(data, refId, up, down, panelKey, cutoff) {
   const target = data.request?.targets?.find((query) => query.refId === refId);
   const source = sensorIdentity(target);
   let sample;
@@ -81,7 +80,7 @@ function useIndicator(data, refId, up, down, panelKey) {
       }
     });
   }
-  const latest = useRetainedSample(panelKey, [refId, up, down], data.state === "Loading" ? undefined : sample, source);
+  const latest = useRetainedSample(panelKey, [refId, up, down], sample, source, cutoff);
   return !latest || up === down ? 'N/D' : latest.value === up ? 'UP' : 'DOWN';
 }
 
@@ -183,15 +182,19 @@ function Panel({ id, options, title, data, width, height, timeRange, timeZone })
   const theme = useTheme2();
   const variables = Array.from(new URLSearchParams(window.location.search)).filter(([name]) => name.startsWith("var-"));
   const panelKey = JSON.stringify([window.location.pathname, variables, id, options.popName || title, timeRange.raw?.from, timeRange.raw?.to]);
+  const cutoff = valid(options.validitySeconds) && options.validitySeconds > 0
+    ? timeRange.to.valueOf() - options.validitySeconds * 1000
+    : -Infinity;
+  const sourceFor = (refId) => sensorIdentity(data.request?.targets?.find((query) => query.refId === refId));
   const showRouter = options.popHasRouter !== false;
-  const statusA = useIndicator(data, 'A', options.upA, options.downA, panelKey);
-  const statusB = useIndicator(data, 'B', options.upB, options.downB, panelKey);
+  const statusA = useIndicator(data, 'A', options.upA, options.downA, panelKey, cutoff);
+  const statusB = useIndicator(data, 'B', options.upB, options.downB, panelKey, cutoff);
 
   const currentHistory = useMemo(
     () => history(data, timeRange, options, theme, timeZone),
     [data, timeRange, options, theme, timeZone]
   );
-  const retainedHistory = useRetainedSample(panelKey, "C", currentHistory);
+  const retainedHistory = useRetainedSample(panelKey, "C", currentHistory, sourceFor("C"), cutoff);
   const { frame, last, lastColor } = retainedHistory || {};
   const frames = useMemo(() => frame ? [frame] : [], [frame]);
   const latest = valid(last) ? new Intl.NumberFormat('pt-BR', {
@@ -199,7 +202,7 @@ function Panel({ id, options, title, data, width, height, timeRange, timeZone })
   }).format(last) + (options.unit ? ' ' + options.unit : '') : null;
   const name = options.popName || title || 'POP Canvas';
   const currentTemperature = useMemo(() => latestTemperature(data, timeRange), [data, timeRange]);
-  const temperature = useRetainedSample(panelKey, "D", currentTemperature)?.value;
+  const temperature = useRetainedSample(panelKey, "D", currentTemperature, sourceFor("D"), cutoff)?.value;
   const temperatureHigh = valid(temperature) && valid(options.temperatureLimit) && temperature > options.temperatureLimit;
   const temperatureSymbol = options.externalTemperature ? "≋" : "▣";
   const temperatureSource = options.externalTemperature ? "Temperatura ambiente do POP" : "Temperatura interna do equipamento";
