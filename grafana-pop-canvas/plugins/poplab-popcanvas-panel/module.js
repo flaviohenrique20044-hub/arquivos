@@ -73,8 +73,9 @@ function failed(data, refId) {
   const errors = [...data.errors ?? [], ...data.error ? [data.error] : []];
   return errors.some((error) => !error.refId || error.refId === refId) || data.state === "Error" && errors.length === 0;
 }
-function series(data, refId, allowText = false) {
-  if (failed(data, refId)) {
+function series(data, refId, isIndicator = false) {
+  // A partial response can contain usable indicator frames alongside a query error.
+  if (!isIndicator && failed(data, refId)) {
     return [];
   }
   return data.series.flatMap((frame) => {
@@ -83,7 +84,7 @@ function series(data, refId, allowText = false) {
     }
     const time = frame.fields.find((field) => field.type === "time");
     const value = frame.fields.find((field) => field.type === "number") ??
-      (allowText && frame.fields.find((field) => field.type === 'string'));
+      (isIndicator && frame.fields.find((field) => field.type === 'string'));
     return time && value ? [{ frame, time, value }] : [];
   });
 }
@@ -113,7 +114,8 @@ function sensorIdentity(target) {
 
 function useIndicator(data, refId, up, down, panelKey) {
   const target = data.request?.targets?.find((query) => query.refId === refId);
-  const source = sensorIdentity(target);
+  // Loading may still carry frames from the previous target. Bind the sensor only after loading.
+  const source = data.state === "Loading" ? undefined : sensorIdentity(target);
   let sample;
   for (const { time, value } of series(data, refId, true)) {
     time.values.forEach((timestamp, index) => {
@@ -125,7 +127,7 @@ function useIndicator(data, refId, up, down, panelKey) {
       }
     });
   }
-  const latest = useRetainedSample(panelKey, [refId, up, down], data.state === "Loading" ? undefined : sample, source);
+  const latest = useRetainedSample(panelKey, [refId, up, down], sample, source);
   return !latest || up === down ? 'N/D' : latest.value === up ? 'UP' : 'DOWN';
 }
 
